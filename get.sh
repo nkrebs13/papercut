@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash -s -- --agents claude,codex,agy
 #
-# Downloads the latest release (or $PAPERCUT_VERSION, e.g. v0.2.0) into
+# Downloads the latest release (or $PAPERCUT_VERSION, e.g. v0.3.0) into
 # ~/.local/share/papercut and runs its install.sh with the arguments given.
 # Run it again to update; the installed links point at that folder, so they
 # keep working. If the new release's install.sh fails, the previous release

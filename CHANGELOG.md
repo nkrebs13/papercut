@@ -1,22 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-02
 
 - Antigravity (`agy`) support:
   - `papercut` detects Antigravity sessions via `ANTIGRAVITY_AGENT` /
-    `ANTIGRAVITY_CONVERSATION_ID` (`agent: "agy"`), and `--stats` counts
-    Antigravity conversations across CLI, App, and IDE data directories.
+    `ANTIGRAVITY_CONVERSATION_ID` (`agent: "agy"`, precedence `codex > claude > agy`),
+    and `--stats` counts Antigravity conversations across CLI, App, and IDE data
+    directories.
   - `install.sh` auto-detects Antigravity (`~/.gemini/config` or
     `~/.gemini/antigravity*`), installs a managed `always_on` global rule at
     `~/.gemini/config/rules/papercuts.md`, symlinks
     `~/.gemini/config/skills/papercuts`, and adds `write_file(<log dir>)` and
     `command(papercut)` to `~/.gemini/antigravity-cli/settings.json` when the
-    CLI directory exists.
+    CLI directory exists (tracking added entries so `--uninstall` preserves any
+    pre-existing rules).
 - `papercut --stats` now uses `find -H` when counting session files so symlinked
   session directories (such as `~/.claude/projects` pointing to another disk)
   report real per-session rates instead of `n/a`.
 - Damaged JSONL lines that parse as non-object JSON values (numbers, strings,
   arrays) are now skipped cleanly instead of failing downstream `jq` reads.
+- Field-only triage decisions (no `--tool` and no `--match`, such as
+  `--fixable fixed`) now cover only entries logged before the decision and never
+  flag later entries as regressions.
 - `install.sh --uninstall` exits 0 on python3 < 3.11 when Codex's `config.toml`
   has no papercut entry to remove, so `--uninstall && rm -rf ~/.local/share/papercut`
   finishes. It still exits 3 when the entry is there and can't be edited.
