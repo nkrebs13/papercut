@@ -21,12 +21,19 @@ blocks() { if [[ -f "$1" ]]; then grep -c 'papercut:begin' "$1"; else echo 0; fi
 state() { "$HERE/install.sh" --check | awk '/^  /{print $1}' | sort | uniq -c | tr -s ' ' | tr '\n' ';'; }
 
 if [[ "$HAVE_TOML" -eq 0 ]]; then
-  # Without python3 >= 3.11 the Codex steps are skipped; the rest must still work.
+  # Without python3 >= 3.11 the Codex steps are skipped; the rest (including agy) must still work.
   out=$("$HERE/install.sh" 2>&1); check "without tomllib: install exits 3 (one step skipped)" 3 "$?"
   check "...says which step and why" 1 "$(grep -c 'writable_roots edit needs python3 >= 3.11' <<<"$out")"
   check "...still installs the Codex instructions" 1 "$(blocks "$HOME/.codex/AGENTS.md")"
   check "CLI symlink" "$HERE/bin/papercut" "$(readlink "$HOME/.local/bin/papercut")"
   check "Codex config untouched" same "$(cmp -s "$T/config.orig" "$HOME/.codex/config.toml" && echo same)"
+  AGY_NT="$T/notoml-agy"; mkdir -p "$AGY_NT/.gemini/antigravity-cli"
+  HOME="$AGY_NT" "$HERE/install.sh" >/dev/null 2>&1
+  check "without tomllib: agy install exits 0" 0 "$?"
+  check "...creates agy rule" 1 "$(blocks "$AGY_NT/.gemini/config/rules/papercuts.md")"
+  check "...creates agy settings.json" yes "$([[ -f "$AGY_NT/.gemini/antigravity-cli/settings.json" ]] && echo yes || echo no)"
+  HOME="$AGY_NT" "$HERE/install.sh" --uninstall >/dev/null 2>&1
+  check "without tomllib: agy uninstall exits 0" 0 "$?"
   echo; echo "$pass passed, $fail failed (python3 < 3.11: Codex checks skipped)"
   [[ "$fail" -eq 0 ]]; exit
 fi
@@ -267,6 +274,131 @@ export HOME="$T"
 printf 'not = [valid\n' > "$HOME/.codex/config.toml"; cp "$HOME/.codex/config.toml" "$T/c"
 "$HERE/install.sh" >/dev/null 2>&1; check "invalid TOML: install exits 3" 3 "$?"
 check "invalid TOML: file untouched" same "$(cmp -s "$T/c" "$HOME/.codex/config.toml" && echo same)"
+
+# --- Antigravity (agy) --------------------------------------------------------
+# A bare ~/.gemini (e.g. Gemini CLI) must not trigger Antigravity auto-detection.
+fresh .gemini
+"$HERE/install.sh" >/dev/null 2>&1
+check "bare ~/.gemini does not auto-detect agy (exit 2)" 2 "$?"
+
+# App/IDE-only layout (~/.gemini/config without ~/.gemini/antigravity-cli).
+fresh .gemini/config
+out=$("$HERE/install.sh")
+check "auto-detects agy from ~/.gemini/config" 1 "$(grep -c 'apply: agy)' <<<"$out")"
+check "agy rule starts with always_on frontmatter" 1 \
+  "$(awk 'NR==1 && $0=="---"{a=1} NR==2 && $0=="trigger: always_on"{b=1} END{print (a && b) ? 1 : 0}' "$HOME/.gemini/config/rules/papercuts.md")"
+check "agy rule has managed block" 1 "$(blocks "$HOME/.gemini/config/rules/papercuts.md")"
+check "agy skill symlink" "$HERE/skills/papercuts" "$(readlink "$HOME/.gemini/config/skills/papercuts")"
+check "no ~/.gemini/antigravity-cli created for config-only install" no \
+  "$([[ -e "$HOME/.gemini/antigravity-cli" ]] && echo yes || echo no)"
+"$HERE/install.sh" --check >/dev/null; check "agy config-only --check exits 0" 0 "$?"
+check "agy re-run changes nothing" 0 "$("$HERE/install.sh" | grep -cE '^  (updated|linked) ')"
+
+# Stale managed rule is caught by --check and refreshed with backup.
+printf -- '---\ntrigger: always_on\n---\n<!-- papercut:begin -->\nold\n<!-- papercut:end -->\n' \
+  > "$HOME/.gemini/config/rules/papercuts.md"
+out=$("$HERE/install.sh" --check); rc=$?
+check "stale agy rule: --check exits 1" 1 "$rc"
+check "stale agy rule: flagged STALE" 1 "$(grep -c '^  STALE .*papercuts.md' <<<"$out")"
+"$HERE/install.sh" >/dev/null
+check "stale agy rule: refreshed with backup" 1 \
+  "$(find "$HOME/.gemini/config/rules" -maxdepth 1 -name 'papercuts.md.bak-papercut-*' | wc -l | tr -d ' ')"
+"$HERE/install.sh" --uninstall >/dev/null
+check "agy uninstall removes rule, skill, CLI" "no no no" \
+  "$(has .gemini/config/rules/papercuts.md) $(has .gemini/config/skills/papercuts) $(has .local/bin/papercut)"
+check "agy uninstall removes empty skills/ dir" no \
+  "$([[ -e "$HOME/.gemini/config/skills" ]] && echo yes || echo no)"
+
+# Full CLI layout (~/.gemini/antigravity-cli): fresh settings.json (0600) + clean uninstall.
+fresh .gemini/antigravity-cli
+AGY_LOG_DIR="$(dirname "$("$HERE/bin/papercut" --where | sed -n 's/^log: //p')")"
+"$HERE/install.sh" >/dev/null; check "agy CLI install exits 0" 0 "$?"
+check "agy settings.json created with write_file + command allow rules" \
+  "[\"write_file($AGY_LOG_DIR)\", \"command(papercut)\"]" \
+  "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["permissions"]["allow"]))' "$HOME/.gemini/antigravity-cli/settings.json")"
+check "new settings.json is mode 600" 600 \
+  "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$HOME/.gemini/antigravity-cli/settings.json")"
+"$HERE/install.sh" --check >/dev/null; check "agy CLI --check exits 0" 0 "$?"
+check "agy CLI re-run is idempotent" 0 "$("$HERE/install.sh" | grep -cE '^  (updated|linked) ')"
+"$HERE/install.sh" --uninstall >/dev/null
+check "agy CLI uninstall removes empty settings.json, marker, rules/, skills/" "no no no no" \
+  "$(has .gemini/antigravity-cli/settings.json) $(has .gemini/antigravity-cli/.papercut-perms) $([[ -e "$HOME/.gemini/config/rules" ]] && echo yes || echo no) $([[ -e "$HOME/.gemini/config/skills" ]] && echo yes || echo no)"
+
+# Pre-existing papercut permissions in settings.json are preserved on uninstall.
+fresh .gemini/antigravity-cli
+AGY_LOG_DIR="$(dirname "$("$HERE/bin/papercut" --where | sed -n 's/^log: //p')")"
+printf '{\n  "permissions": {\n    "allow": [\n      "command(papercut)"\n    ]\n  }\n}\n' \
+  > "$HOME/.gemini/antigravity-cli/settings.json"
+chmod 600 "$HOME/.gemini/antigravity-cli/settings.json"
+cp "$HOME/.gemini/antigravity-cli/settings.json" "$T/agy-preexisting"
+"$HERE/install.sh" >/dev/null
+"$HERE/install.sh" >/dev/null   # idempotent re-run must keep ownership record intact
+"$HERE/install.sh" --uninstall >/dev/null
+check "pre-existing command(papercut) kept on uninstall" same \
+  "$(cmp -s "$T/agy-preexisting" "$HOME/.gemini/antigravity-cli/settings.json" && echo same)"
+check "ownership marker removed on uninstall" no "$(has .gemini/antigravity-cli/.papercut-perms)"
+
+# Existing settings.json with user keys and other allow entries is preserved on install & uninstall.
+fresh .gemini/antigravity-cli
+AGY_LOG_DIR="$(dirname "$("$HERE/bin/papercut" --where | sed -n 's/^log: //p')")"
+printf '{\n  "agentMode": "accept-edits",\n  "permissions": {\n    "allow": [\n      "command(textutil)"\n    ]\n  }\n}\n' \
+  > "$HOME/.gemini/antigravity-cli/settings.json"
+chmod 600 "$HOME/.gemini/antigravity-cli/settings.json"
+cp "$HOME/.gemini/antigravity-cli/settings.json" "$T/agy-settings.orig"
+"$HERE/install.sh" >/dev/null
+check "existing settings.json keeps user allow rule and adds papercut" \
+  "[\"command(textutil)\", \"write_file($AGY_LOG_DIR)\", \"command(papercut)\"]" \
+  "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["permissions"]["allow"]))' "$HOME/.gemini/antigravity-cli/settings.json")"
+check "existing settings.json keeps other keys" "accept-edits" \
+  "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["agentMode"])' "$HOME/.gemini/antigravity-cli/settings.json")"
+"$HERE/install.sh" --uninstall >/dev/null
+check "existing settings.json restored on uninstall" same \
+  "$(cmp -s "$T/agy-settings.orig" "$HOME/.gemini/antigravity-cli/settings.json" && echo same)"
+
+# Unmanaged rule file or symlink at ~/.gemini/config/rules/papercuts.md is refused, not clobbered.
+fresh .gemini/config/rules
+echo "my custom rule" > "$HOME/.gemini/config/rules/papercuts.md"
+"$HERE/install.sh" --agents agy >/dev/null 2>&1; check "unmanaged agy rule refused (exit 1)" 1 "$?"
+check "unmanaged agy rule untouched" "my custom rule" "$(cat "$HOME/.gemini/config/rules/papercuts.md")"
+"$HERE/install.sh" --uninstall --agents agy >/dev/null
+check "uninstall skips unmanaged agy rule" "my custom rule" "$(cat "$HOME/.gemini/config/rules/papercuts.md")"
+
+fresh .gemini/config/rules
+ln -s /tmp/foreign "$HOME/.gemini/config/rules/papercuts.md"
+"$HERE/install.sh" --agents agy >/dev/null 2>&1; check "symlinked agy rule refused (exit 1)" 1 "$?"
+"$HERE/install.sh" --uninstall --agents agy >/dev/null
+check "uninstall skips symlinked agy rule" /tmp/foreign "$(readlink "$HOME/.gemini/config/rules/papercuts.md")"
+
+# Malformed or unreadable settings.json exits 3, leaves file alone, and still installs rule + skill.
+fresh .gemini/antigravity-cli
+printf '{bad json\n' > "$HOME/.gemini/antigravity-cli/settings.json"
+cp "$HOME/.gemini/antigravity-cli/settings.json" "$T/agy-bad"
+"$HERE/install.sh" >/dev/null 2>&1; check "invalid agy settings.json: install exits 3" 3 "$?"
+check "...leaves settings.json untouched" same "$(cmp -s "$T/agy-bad" "$HOME/.gemini/antigravity-cli/settings.json" && echo same)"
+check "...and still installs rule + skill" "1 yes" \
+  "$(blocks "$HOME/.gemini/config/rules/papercuts.md") $(has .gemini/config/skills/papercuts)"
+
+printf '{"permissions": {"allow": "not-a-list"}}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
+"$HERE/install.sh" >/dev/null 2>&1; check "malformed permissions.allow: install exits 3" 3 "$?"
+chmod 000 "$HOME/.gemini/antigravity-cli/settings.json"
+"$HERE/install.sh" >/dev/null 2>&1; check "unreadable agy settings.json: install exits 3" 3 "$?"
+chmod 600 "$HOME/.gemini/antigravity-cli/settings.json"
+
+# Partial uninstall keeps CLI when agy still uses it, then removes it once agy is uninstalled.
+fresh .claude .gemini/config
+"$HERE/install.sh" >/dev/null
+"$HERE/install.sh" --uninstall --agents claude >/dev/null
+check "partial uninstall keeps CLI while agy remains" "no yes yes" \
+  "$(has .claude/rules/papercuts.md) $(has .gemini/config/rules/papercuts.md) $(has .local/bin/papercut)"
+"$HERE/install.sh" --uninstall --agents agy >/dev/null
+check "uninstalling agy removes remaining CLI symlink" no "$(has .local/bin/papercut)"
+
+# Simulated python3 < 3.11 still installs and uninstalls agy with exit 0.
+fresh .gemini/antigravity-cli
+HOME="$HOME" PYTHONPATH="$NT/py" "$HERE/install.sh" >/dev/null 2>&1
+check "without tomllib (simulated): agy install exits 0" 0 "$?"
+HOME="$HOME" PYTHONPATH="$NT/py" "$HERE/install.sh" --uninstall >/dev/null 2>&1
+check "without tomllib (simulated): agy uninstall exits 0" 0 "$?"
 
 echo; echo "$pass passed, $fail failed"
 [[ "$fail" -eq 0 ]]

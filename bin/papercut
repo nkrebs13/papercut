@@ -3,11 +3,11 @@
 # papercut - log the friction you hit while working, then keep working.
 #
 # A "papercut" is a small piece of friction: a CLI that lacked a flag, a stale
-# README, a shell quoting trap. Coding agents (Claude Code, Codex, Grok, ...)
-# append one line per papercut to a shared JSONL log. Later you read the log
-# back, group it, and record decisions ("fixed", "wontfix", "ticketed") in a
-# separate triage ledger. Neither file is ever rewritten, so many sessions can
-# append at once.
+# README, a shell quoting trap. Coding agents (Antigravity, Claude Code, Codex,
+# Grok, ...) append one line per papercut to a shared JSONL log. Later you read
+# the log back, group it, and record decisions ("fixed", "wontfix", "ticketed")
+# in a separate triage ledger. Neither file is ever rewritten, so many sessions
+# can append at once.
 #
 # Inspired by Steve Ruiz's papercuts tool:
 #   https://x.com/steveruizok/status/2075303919664734295
@@ -94,9 +94,11 @@
 #
 # Agent detection: CODEX_THREAD_ID or CODEX_SESSION_ID means Codex (session id
 # from the same variable); CLAUDECODE or CLAUDE_CODE_SESSION_ID means Claude
-# Code (session id from CLAUDE_CODE_SESSION_ID). Grok sets no known marker, so
-# Grok passes --agent grok. --agent beats PAPERCUT_AGENT, which beats
-# detection.
+# Code (session id from CLAUDE_CODE_SESSION_ID); ANTIGRAVITY_AGENT or
+# ANTIGRAVITY_CONVERSATION_ID means Antigravity/agy (session id from
+# ANTIGRAVITY_CONVERSATION_ID). When multiple markers are present, precedence is
+# codex > claude > agy. Grok sets no known marker, so Grok passes --agent grok.
+# --agent beats PAPERCUT_AGENT, which beats detection.
 #
 # EXIT CODES
 #   0 success   1 couldn't read or write a file   2 usage error   3 no jq
@@ -125,8 +127,9 @@ no_args() { [ $# -eq 0 ] || die "unexpected argument '$1'"; }
 now() { date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z | sed 's/\([0-9][0-9]\)$/:\1/'; }
 valid_fixable() { case "$1" in yes | no | fixed) return 0 ;; *) return 1 ;; esac; }
 
-# Agent and session detection. Codex is checked first: a Codex run launched from
-# inside Claude Code inherits Claude's variables, and the innermost agent logs.
+# Agent and session detection. Precedence when multiple markers are inherited:
+# codex > claude > agy (e.g. Codex launched inside Claude Code or Antigravity,
+# or Claude Code launched inside an Antigravity terminal).
 AGENT="unknown"
 SESSION="unknown"
 if [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then
@@ -135,6 +138,9 @@ if [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then
 elif [ -n "${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}" ]; then
   AGENT="claude"
   SESSION="${CLAUDE_CODE_SESSION_ID:-unknown}"
+elif [ -n "${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+  AGENT="agy"
+  SESSION="${ANTIGRAVITY_CONVERSATION_ID:-unknown}"
 fi
 [ -n "${PAPERCUT_AGENT:-}" ] && AGENT="$PAPERCUT_AGENT"
 
@@ -176,8 +182,8 @@ def keep($f):
   and ($f.project == null or (((.project // "") + "\n" + (.cwd // "")) | contains($f.project)));
 '
 
-# valid FILE: the file's JSON lines, skipping any that don't parse.
-valid() { [ -f "$1" ] || return 0; jq -c -R 'fromjson? // empty' "$1"; }
+# valid FILE: the file's JSON object lines, skipping damaged or non-object lines.
+valid() { [ -f "$1" ] || return 0; jq -c -R 'fromjson? | select(type == "object")' "$1"; }
 
 # append FILE LINE: add one line. bash's printf may split a long line into
 # several writes, which concurrent appenders can interleave; cat copies the
@@ -416,7 +422,7 @@ do_count() {
   counts=$( { if [ -f "$LOG" ]; then cat "$LOG"; fi; } | jq -nrR --arg s "$SESSION" '
     reduce (inputs | select(length > 0)) as $line ({lines: 0, ok: 0, mine: 0};
       .lines += 1
-      | ([$line | fromjson? // empty] | first) as $e
+      | ([$line | fromjson? | select(type == "object")] | first) as $e
       | if $e == null then .
         else .ok += 1 | if $s != "unknown" and $e.session_id == $s then .mine += 1 else . end end)
     | "\(.lines) \(.ok) \(.mine)"') || exit 1
@@ -433,7 +439,7 @@ do_tail() {
   # Without filters only the end of the file is read; with them, all of it.
   if [ "$FILTER" = '{}' ]; then tail -n "$n" "$LOG"; else valid "$LOG" | jq -c --argjson f "$FILTER" "$JQ_LIB"'select(keep($f))' | tail -n "$n"; fi \
   | jq -r -R "$JQ_LIB"'
-    fromjson? // empty
+    fromjson? | select(type == "object")
     | map_values(safe)
     | "\(.ts)  \(.agent // "?")  [\(.category // "?")\(if (.tool // "") != "" then "/" + .tool else "" end)]  fixable=\(.fixable // "?")\n  \(.text)\n"'
 }
@@ -549,15 +555,29 @@ do_group() {
       }'
 }
 
+# count_sessions DIR FIND_ARGS...: count matching session files, following a
+# top-level symlink (e.g. ~/.claude/projects -> external disk).
+count_sessions() {
+  local dir="$1"; shift
+  [ -d "$dir" ] || { echo 0; return 0; }
+  find -H "$dir" "$@" 2>/dev/null | wc -l | tr -d ' '
+}
+
 # --stats: counts and trends for a person to read, plus how often each agent
 # logs per session (a rate near zero means its instructions aren't reaching it).
 do_stats() {
-  local claude codex grok
-  claude=$(find "$HOME/.claude/projects" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime "-$WINDOW_DAYS" 2>/dev/null | wc -l)
-  codex=$(find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -mtime "-$WINDOW_DAYS" 2>/dev/null | wc -l)
-  grok=$(find "$HOME/.grok/sessions" -mindepth 2 -maxdepth 2 -type d -mtime "-$WINDOW_DAYS" 2>/dev/null | wc -l)
+  local claude codex grok agy=0 dir n
+  claude=$(count_sessions "$HOME/.claude/projects" -mindepth 2 -maxdepth 2 -name '*.jsonl' -mtime "-$WINDOW_DAYS")
+  codex=$(count_sessions "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -mtime "-$WINDOW_DAYS")
+  grok=$(count_sessions "$HOME/.grok/sessions" -mindepth 2 -maxdepth 2 -type d -mtime "-$WINDOW_DAYS")
+  for dir in "$HOME/.gemini/antigravity-cli/conversations" \
+             "$HOME/.gemini/antigravity/conversations" \
+             "$HOME/.gemini/antigravity-ide/conversations"; do
+    n=$(count_sessions "$dir" -maxdepth 1 -type f \( -name '*.db' -o -name '*.pb' \) -mtime "-$WINDOW_DAYS")
+    agy=$((agy + n))
+  done
   valid "$LOG" | jq -rs --argjson f "$FILTER" --argjson days "$WINDOW_DAYS" \
-    --argjson sessions "{\"claude\": $claude, \"codex\": $codex, \"grok\": $grok}" "$JQ_LIB"'
+    --argjson sessions "{\"claude\": $claude, \"codex\": $codex, \"grok\": $grok, \"agy\": $agy}" "$JQ_LIB"'
     def pad($n): tostring | . + (" " * ([$n - length, 0] | max));
     def two: (. * 100 | round) as $c
       | "\($c / 100 | floor).\($c % 100 | tostring | if length < 2 then "0" + . else . end)";
@@ -580,7 +600,7 @@ do_stats() {
       "top projects:", table($all | counts(.project // "") | .[:10]),
       "last 14 days:", ($daylist | map("  \(.)  \($per_day[.] // 0)") | join("\n")),
       "papercuts per session, last \($days) days:",
-      (["claude", "codex", "grok"] | map(. as $a
+      (["claude", "codex", "grok", "agy"] | map(. as $a
         | ([$recent[] | select(.agent == $a)] | length) as $n
         | $sessions[$a] as $s
         | if $s > 0 then "  \($a | pad(8)) \($n) / \($s) sessions = \($n / $s | two)"

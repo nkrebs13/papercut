@@ -12,10 +12,11 @@
 #   says which, and what to do by hand). --check exits 1 if anything is
 #   missing or out of date.
 #
-#   LIST is a comma-separated subset of claude, codex and grok. By default it is
-#   every agent whose home directory exists (~/.claude, ~/.codex, ~/.grok);
-#   --uninstall defaults to all three. Installing never removes an agent you
-#   left out: use --uninstall --agents <those> for that.
+#   LIST is a comma-separated subset of claude, codex, grok and agy. By default
+#   it is every agent whose directory exists (~/.claude, ~/.codex, ~/.grok,
+#   ~/.gemini/config or ~/.gemini/antigravity*); --uninstall defaults to all
+#   four. Installing never removes an agent you left out: use
+#   --uninstall --agents <those> for that.
 #
 # WHAT IT DOES
 #   always   ~/.local/bin/papercut         -> symlink to bin/papercut
@@ -33,10 +34,20 @@
 #            own (a second copy would load twice). Otherwise:
 #            ~/.grok/AGENTS.md             gets a copy of AGENT-INSTRUCTIONS.md
 #            ~/.grok/skills/papercuts      -> symlink to skills/papercuts
+#   agy      ~/.gemini/config/rules/papercuts.md
+#                                          managed copy of AGENT-INSTRUCTIONS.md
+#                                          with always_on YAML frontmatter
+#            ~/.gemini/config/skills/papercuts
+#                                          -> symlink to skills/papercuts
+#            ~/.gemini/antigravity-cli/settings.json
+#                                          (when ~/.gemini/antigravity-cli exists)
+#                                          write_file(<log dir>) and command(papercut)
+#                                          join permissions.allow so sandboxed
+#                                          sessions can log without prompting
 #
-#   An AGENTS.md can't include another file, so the copy sits between
+#   Copies in AGENTS.md and ~/.gemini/config/rules/papercuts.md sit between
 #   <!-- papercut:begin --> and <!-- papercut:end --> markers. Re-run the
-#   installer after editing AGENT-INSTRUCTIONS.md; never edit the copy.
+#   installer after editing AGENT-INSTRUCTIONS.md; never edit the copies.
 #
 # SAFETY
 #   A file is backed up to <file>.bak-papercut-<time> before it is changed, and
@@ -73,22 +84,28 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-ALL_AGENTS="claude codex grok"
+ALL_AGENTS="claude codex grok agy"
+agent_present() {
+  case "$1" in
+    agy) [[ -d "$HOME/.gemini/config" || -d "$HOME/.gemini/antigravity-cli" || -d "$HOME/.gemini/antigravity" || -d "$HOME/.gemini/antigravity-ide" ]] ;;
+    *) [[ -d "$HOME/.$1" ]] ;;
+  esac
+}
 if [[ "$AGENTS_GIVEN" -eq 1 ]]; then
   AGENTS="${AGENTS//,/ }"
-  [[ -n "${AGENTS// /}" ]] || { echo "install.sh: --agents needs at least one of claude, codex, grok" >&2; exit 2; }
+  [[ -n "${AGENTS// /}" ]] || { echo "install.sh: --agents needs at least one of claude, codex, grok, agy" >&2; exit 2; }
   for a in $AGENTS; do
     case " $ALL_AGENTS " in
       *" $a "*) ;;
-      *) echo "install.sh: unknown agent '$a' (valid: claude codex grok)" >&2; exit 2 ;;
+      *) echo "install.sh: unknown agent '$a' (valid: claude codex grok agy)" >&2; exit 2 ;;
     esac
   done
 elif [[ "$MODE" == uninstall ]]; then
   AGENTS="$ALL_AGENTS"
 else
-  for a in $ALL_AGENTS; do [[ -d "$HOME/.$a" ]] && AGENTS="$AGENTS $a"; done
+  for a in $ALL_AGENTS; do agent_present "$a" && AGENTS="$AGENTS $a"; done
   if [[ -z "$AGENTS" ]]; then
-    echo "install.sh: found none of ~/.claude, ~/.codex, ~/.grok; pass --agents claude,codex,grok (any subset)" >&2
+    echo "install.sh: found none of ~/.claude, ~/.codex, ~/.grok, ~/.gemini/config (or ~/.gemini/antigravity*); pass --agents claude,codex,grok,agy (any subset)" >&2
     exit 2
   fi
 fi
@@ -114,7 +131,7 @@ say() {
 py() {
   local rc=0
   python3 - "$MODE" "$TS" "$@" <<'PY' || rc=$?
-import json, os, re, shutil, sys
+import json, os, re, shutil, sys, tempfile
 mode, ts, op, *args = sys.argv[1:]
 DRIFT, SKIPPED = 10, 11
 
@@ -124,7 +141,7 @@ def read(p):
     with open(p, encoding="utf-8", newline="") as f:
         return f.read()
 
-def save(path, old, new):
+def save(path, old, new, new_mode=None):
     """Back up, then replace atomically. A file that uninstall leaves empty held
     only what install wrote, so it goes (with no backup)."""
     if mode == "uninstall" and not new.strip():
@@ -133,18 +150,35 @@ def save(path, old, new):
     if old:
         shutil.copy2(path, f"{path}.bak-papercut-{ts}")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.papercut-tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(new)
-    if old is not None:
-        shutil.copymode(path, tmp)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".papercut-tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(new)
+        if old is not None:
+            shutil.copymode(path, tmp)
+        elif new_mode is not None:
+            os.chmod(tmp, new_mode)
+        else:
+            umask = os.umask(0o022)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 def say(label, text):
     print(f"  {label:<8} {text}")
 
 def block(path, doc, here):
-    old = read(path)
+    try:
+        old = read(path)
+    except OSError as e:
+        print(f"  skipped  {path}: couldn't read ({e})")
+        return SKIPPED
     text = old or ""
     begin = f"<!-- papercut:begin (managed by {here}/install.sh; edit AGENT-INSTRUCTIONS.md there, not here) -->"
     block_re = r"<!-- papercut:begin.*?<!-- papercut:end -->\n?"
@@ -175,7 +209,11 @@ def block(path, doc, here):
 
 def roots(path, root):
     import tomllib
-    old = read(path)
+    try:
+        old = read(path)
+    except OSError as e:
+        print(f"  skipped  {path}: couldn't read ({e})")
+        return SKIPPED
     text = old or ""
     by_hand = (f"skipped  {path}: couldn't edit it safely; "
                f"{'remove' if mode == 'uninstall' else 'add'} \"{root}\" in "
@@ -256,6 +294,149 @@ def roots(path, root):
         return SKIPPED
     return commit(new, "updated")
 
+def rule(path, doc, here):
+    """Manage a standalone Antigravity rule file with always_on YAML frontmatter."""
+    if os.path.islink(path):
+        if mode == "uninstall":
+            say("skip", f"{path} (not managed by install.sh)")
+            return 0
+        print(f"install.sh: {path} is a symlink, not a managed rule file; move it aside and re-run", file=sys.stderr)
+        return 1
+    try:
+        old = read(path)
+    except OSError as e:
+        print(f"  skipped  {path}: couldn't read ({e})")
+        return SKIPPED
+    managed = old is not None and "<!-- papercut:begin" in old
+    if old is not None and not managed:
+        if mode == "uninstall":
+            say("skip", f"{path} (not managed by install.sh)")
+            return 0
+        print(f"install.sh: {path} exists and is not managed by papercut; move it aside and re-run", file=sys.stderr)
+        return 1
+    if mode == "uninstall":
+        if not managed:
+            say("skip", f"{path} (not present)")
+            return 0
+        os.remove(path)
+        try:
+            os.rmdir(os.path.dirname(path))
+        except OSError:
+            pass
+        say("removed", path)
+        return 0
+    begin = f"<!-- papercut:begin (managed by {here}/install.sh; edit AGENT-INSTRUCTIONS.md there, not here) -->"
+    body = read(doc).strip()
+    new = (
+        "---\n"
+        "trigger: always_on\n"
+        "description: Log friction encountered during coding sessions using the papercut CLI.\n"
+        "---\n\n"
+        f"{begin}\n{body}\n<!-- papercut:end -->\n"
+    )
+    if old == new:
+        say("ok", path)
+        return 0
+    if mode == "check":
+        say("MISSING" if old is None else "STALE",
+            f"{path} ({'missing' if old is None else 'out of date'})")
+        return DRIFT
+    save(path, old, new)
+    say("updated", path)
+    return 0
+
+def agy_perms(path, log_dir):
+    """Add or remove papercut allow rules in ~/.gemini/antigravity-cli/settings.json."""
+    needed = [f"write_file({log_dir})", "command(papercut)"]
+    marker = os.path.join(os.path.dirname(path), ".papercut-perms")
+    by_hand = (f"skipped  {path}: couldn't edit it safely; "
+               f"{'remove' if mode == 'uninstall' else 'add'} "
+               f"{', '.join(json.dumps(x) for x in needed)} in permissions.allow by hand")
+    try:
+        old = read(path)
+    except OSError as e:
+        print(f"  skipped  {path}: couldn't read ({e})")
+        return SKIPPED
+    if mode == "uninstall" and old is None:
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        say("skip", f"{path} (not present)")
+        return 0
+    text = old or ""
+    if not text.strip():
+        data = {}
+    else:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            print(f"  skipped  {path}: not valid JSON ({e})")
+            return SKIPPED
+    if not isinstance(data, dict):
+        print("  " + by_hand)
+        return SKIPPED
+    perms = data.get("permissions")
+    if perms is not None and not isinstance(perms, dict):
+        print("  " + by_hand)
+        return SKIPPED
+    allow = perms.get("allow") if isinstance(perms, dict) else None
+    if allow is not None and not isinstance(allow, list):
+        print("  " + by_hand)
+        return SKIPPED
+
+    owned = []
+    try:
+        m_text = read(marker)
+        if m_text:
+            owned = [line for line in m_text.splitlines() if line]
+    except OSError:
+        owned = []
+
+    if mode == "uninstall":
+        to_remove = [x for x in owned if allow and x in allow]
+        if not to_remove:
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
+            say("skip", f"{path} (no permissions added by install.sh)")
+            return 0
+        kept = [x for x in allow if x not in to_remove]
+        if kept:
+            perms["allow"] = kept
+        else:
+            perms.pop("allow", None)
+            if not perms:
+                data.pop("permissions", None)
+        new = "" if not data else json.dumps(data, indent=2) + "\n"
+        save(path, old, new, new_mode=0o600)
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        say("removed", f"{path} permissions.allow -= {', '.join(to_remove)}")
+        return 0
+
+    current = list(allow) if allow is not None else []
+    missing = [x for x in needed if x not in current]
+    if not missing:
+        say("ok", f"{path} permissions.allow has papercut")
+        return 0
+    if mode == "check":
+        say("MISSING", f"{path} permissions.allow lacks {', '.join(missing)}")
+        return DRIFT
+    if perms is None:
+        data["permissions"] = {"allow": current + missing}
+    else:
+        perms["allow"] = current + missing
+    new = json.dumps(data, indent=2) + "\n"
+    save(path, old, new, new_mode=0o600)
+    recorded = owned + [x for x in missing if x not in owned]
+    save(marker, None, "\n".join(recorded) + "\n", new_mode=0o600)
+    say("updated", f"{path} permissions.allow += {', '.join(missing)}")
+    return 0
+
 def compat(path, cell):
     """Does Grok read ~/.claude/<cell>? Grok's default is yes."""
     text = read(path) or ""
@@ -271,7 +452,7 @@ def compat(path, cell):
     print("yes" if on else "no")
     return 0
 
-sys.exit({"block": block, "roots": roots, "compat": compat}[op](*args))
+sys.exit({"block": block, "roots": roots, "rule": rule, "agy_perms": agy_perms, "compat": compat}[op](*args))
 PY
   case "$rc" in
     0) ;;
@@ -424,14 +605,33 @@ elif selected claude && [[ "$GROK_VIA_CLAUDE" == yes ]]; then
   fi
 fi
 
+if selected agy; then
+  echo "Antigravity (agy)"
+  py rule "$HOME/.gemini/config/rules/papercuts.md" "$DOC" "$HERE"
+  link "$SKILL" "$HOME/.gemini/config/skills/papercuts"
+  if [[ "$MODE" == uninstall ]]; then
+    if [[ -e "$HOME/.gemini/antigravity-cli/settings.json" || -e "$HOME/.gemini/antigravity-cli/.papercut-perms" ]]; then
+      py agy_perms "$HOME/.gemini/antigravity-cli/settings.json" "$LOG_DIR"
+    else
+      say skip "$HOME/.gemini/antigravity-cli/settings.json (not present)"
+    fi
+  elif [[ -d "$HOME/.gemini/antigravity-cli" ]]; then
+    py agy_perms "$HOME/.gemini/antigravity-cli/settings.json" "$LOG_DIR"
+  else
+    say ok "CLI permissions skipped (~/.gemini/antigravity-cli not found)"
+  fi
+fi
+
 # any_copy_left: is papercut still installed for some agent?
 any_copy_left() {
   local f
   for f in "$HOME/.claude/rules/papercuts.md" "$HOME/.claude/skills/papercuts" \
-           "$HOME/.codex/skills/papercuts" "$HOME/.grok/skills/papercuts"; do
+           "$HOME/.codex/skills/papercuts" "$HOME/.grok/skills/papercuts" \
+           "$HOME/.gemini/config/skills/papercuts"; do
     [[ -L "$f" && "$(readlink "$f")" == "$HERE"/* ]] && return 0
   done
-  grep -qs '<!-- papercut:begin' "$HOME/.codex/AGENTS.md" "$HOME/.grok/AGENTS.md"
+  grep -qs '<!-- papercut:begin' "$HOME/.codex/AGENTS.md" "$HOME/.grok/AGENTS.md" \
+           "$HOME/.gemini/config/rules/papercuts.md"
 }
 
 # The CLI is shared, so uninstall removes it only once no agent uses it.
