@@ -93,11 +93,12 @@
 # The state dir is ${XDG_STATE_HOME:-~/.local/state}/papercut.
 #
 # Agent detection: CODEX_THREAD_ID or CODEX_SESSION_ID means Codex (session id
-# from the same variable); ANTIGRAVITY_AGENT or ANTIGRAVITY_CONVERSATION_ID
-# means Antigravity/agy (session id from ANTIGRAVITY_CONVERSATION_ID);
-# CLAUDECODE or CLAUDE_CODE_SESSION_ID means Claude Code (session id from
-# CLAUDE_CODE_SESSION_ID). Grok sets no known marker, so Grok passes
-# --agent grok. --agent beats PAPERCUT_AGENT, which beats detection.
+# from the same variable); CLAUDECODE or CLAUDE_CODE_SESSION_ID means Claude
+# Code (session id from CLAUDE_CODE_SESSION_ID); ANTIGRAVITY_AGENT or
+# ANTIGRAVITY_CONVERSATION_ID means Antigravity/agy (session id from
+# ANTIGRAVITY_CONVERSATION_ID). When multiple markers are present, precedence is
+# codex > claude > agy. Grok sets no known marker, so Grok passes --agent grok.
+# --agent beats PAPERCUT_AGENT, which beats detection.
 #
 # EXIT CODES
 #   0 success   1 couldn't read or write a file   2 usage error   3 no jq
@@ -126,20 +127,20 @@ no_args() { [ $# -eq 0 ] || die "unexpected argument '$1'"; }
 now() { date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z | sed 's/\([0-9][0-9]\)$/:\1/'; }
 valid_fixable() { case "$1" in yes | no | fixed) return 0 ;; *) return 1 ;; esac; }
 
-# Agent and session detection. Codex is checked first: a Codex run launched from
-# inside Claude Code or Antigravity inherits the parent's variables, and the
-# innermost agent logs.
+# Agent and session detection. Precedence when multiple markers are inherited:
+# codex > claude > agy (e.g. Codex launched inside Claude Code or Antigravity,
+# or Claude Code launched inside an Antigravity terminal).
 AGENT="unknown"
 SESSION="unknown"
 if [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then
   AGENT="codex"
   SESSION="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}"
-elif [ -n "${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
-  AGENT="agy"
-  SESSION="${ANTIGRAVITY_CONVERSATION_ID:-unknown}"
 elif [ -n "${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}" ]; then
   AGENT="claude"
   SESSION="${CLAUDE_CODE_SESSION_ID:-unknown}"
+elif [ -n "${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+  AGENT="agy"
+  SESSION="${ANTIGRAVITY_CONVERSATION_ID:-unknown}"
 fi
 [ -n "${PAPERCUT_AGENT:-}" ] && AGENT="$PAPERCUT_AGENT"
 

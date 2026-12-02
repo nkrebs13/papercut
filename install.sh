@@ -131,7 +131,7 @@ say() {
 py() {
   local rc=0
   python3 - "$MODE" "$TS" "$@" <<'PY' || rc=$?
-import json, os, re, shutil, sys
+import json, os, re, shutil, sys, tempfile
 mode, ts, op, *args = sys.argv[1:]
 DRIFT, SKIPPED = 10, 11
 
@@ -150,14 +150,18 @@ def save(path, old, new, new_mode=None):
     if old:
         shutil.copy2(path, f"{path}.bak-papercut-{ts}")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.papercut-tmp-{os.getpid()}"
-    open_mode = new_mode if (old is None and new_mode is not None) else 0o666
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".papercut-tmp-")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, open_mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(new)
         if old is not None:
             shutil.copymode(path, tmp)
+        elif new_mode is not None:
+            os.chmod(tmp, new_mode)
+        else:
+            umask = os.umask(0o022)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
         os.replace(tmp, path)
     except Exception:
         try:
@@ -344,6 +348,7 @@ def rule(path, doc, here):
 def agy_perms(path, log_dir):
     """Add or remove papercut allow rules in ~/.gemini/antigravity-cli/settings.json."""
     needed = [f"write_file({log_dir})", "command(papercut)"]
+    marker = os.path.join(os.path.dirname(path), ".papercut-perms")
     by_hand = (f"skipped  {path}: couldn't edit it safely; "
                f"{'remove' if mode == 'uninstall' else 'add'} "
                f"{', '.join(json.dumps(x) for x in needed)} in permissions.allow by hand")
@@ -353,6 +358,10 @@ def agy_perms(path, log_dir):
         print(f"  skipped  {path}: couldn't read ({e})")
         return SKIPPED
     if mode == "uninstall" and old is None:
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
         say("skip", f"{path} (not present)")
         return 0
     text = old or ""
@@ -376,11 +385,24 @@ def agy_perms(path, log_dir):
         print("  " + by_hand)
         return SKIPPED
 
+    owned = []
+    try:
+        m_text = read(marker)
+        if m_text:
+            owned = [line for line in m_text.splitlines() if line]
+    except OSError:
+        owned = []
+
     if mode == "uninstall":
-        if not allow or not any(x in allow for x in needed):
-            say("skip", f"{path} (no papercut permissions to remove)")
+        to_remove = [x for x in owned if allow and x in allow]
+        if not to_remove:
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
+            say("skip", f"{path} (no permissions added by install.sh)")
             return 0
-        kept = [x for x in allow if x not in needed]
+        kept = [x for x in allow if x not in to_remove]
         if kept:
             perms["allow"] = kept
         else:
@@ -389,7 +411,11 @@ def agy_perms(path, log_dir):
                 data.pop("permissions", None)
         new = "" if not data else json.dumps(data, indent=2) + "\n"
         save(path, old, new, new_mode=0o600)
-        say("removed", f"{path} permissions.allow -= papercut")
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        say("removed", f"{path} permissions.allow -= {', '.join(to_remove)}")
         return 0
 
     current = list(allow) if allow is not None else []
@@ -406,6 +432,8 @@ def agy_perms(path, log_dir):
         perms["allow"] = current + missing
     new = json.dumps(data, indent=2) + "\n"
     save(path, old, new, new_mode=0o600)
+    recorded = owned + [x for x in missing if x not in owned]
+    save(marker, None, "\n".join(recorded) + "\n", new_mode=0o600)
     say("updated", f"{path} permissions.allow += {', '.join(missing)}")
     return 0
 
@@ -582,7 +610,7 @@ if selected agy; then
   py rule "$HOME/.gemini/config/rules/papercuts.md" "$DOC" "$HERE"
   link "$SKILL" "$HOME/.gemini/config/skills/papercuts"
   if [[ "$MODE" == uninstall ]]; then
-    if [[ -e "$HOME/.gemini/antigravity-cli/settings.json" ]]; then
+    if [[ -e "$HOME/.gemini/antigravity-cli/settings.json" || -e "$HOME/.gemini/antigravity-cli/.papercut-perms" ]]; then
       py agy_perms "$HOME/.gemini/antigravity-cli/settings.json" "$LOG_DIR"
     else
       say skip "$HOME/.gemini/antigravity-cli/settings.json (not present)"

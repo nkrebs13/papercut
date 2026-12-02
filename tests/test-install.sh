@@ -321,8 +321,22 @@ check "new settings.json is mode 600" 600 \
 "$HERE/install.sh" --check >/dev/null; check "agy CLI --check exits 0" 0 "$?"
 check "agy CLI re-run is idempotent" 0 "$("$HERE/install.sh" | grep -cE '^  (updated|linked) ')"
 "$HERE/install.sh" --uninstall >/dev/null
-check "agy CLI uninstall removes empty settings.json, rules/, skills/" "no no no" \
-  "$(has .gemini/antigravity-cli/settings.json) $([[ -e "$HOME/.gemini/config/rules" ]] && echo yes || echo no) $([[ -e "$HOME/.gemini/config/skills" ]] && echo yes || echo no)"
+check "agy CLI uninstall removes empty settings.json, marker, rules/, skills/" "no no no no" \
+  "$(has .gemini/antigravity-cli/settings.json) $(has .gemini/antigravity-cli/.papercut-perms) $([[ -e "$HOME/.gemini/config/rules" ]] && echo yes || echo no) $([[ -e "$HOME/.gemini/config/skills" ]] && echo yes || echo no)"
+
+# Pre-existing papercut permissions in settings.json are preserved on uninstall.
+fresh .gemini/antigravity-cli
+AGY_LOG_DIR="$(dirname "$("$HERE/bin/papercut" --where | sed -n 's/^log: //p')")"
+printf '{\n  "permissions": {\n    "allow": [\n      "command(papercut)"\n    ]\n  }\n}\n' \
+  > "$HOME/.gemini/antigravity-cli/settings.json"
+chmod 600 "$HOME/.gemini/antigravity-cli/settings.json"
+cp "$HOME/.gemini/antigravity-cli/settings.json" "$T/agy-preexisting"
+"$HERE/install.sh" >/dev/null
+"$HERE/install.sh" >/dev/null   # idempotent re-run must keep ownership record intact
+"$HERE/install.sh" --uninstall >/dev/null
+check "pre-existing command(papercut) kept on uninstall" same \
+  "$(cmp -s "$T/agy-preexisting" "$HOME/.gemini/antigravity-cli/settings.json" && echo same)"
+check "ownership marker removed on uninstall" no "$(has .gemini/antigravity-cli/.papercut-perms)"
 
 # Existing settings.json with user keys and other allow entries is preserved on install & uninstall.
 fresh .gemini/antigravity-cli

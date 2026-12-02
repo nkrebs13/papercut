@@ -122,6 +122,8 @@ reset; pc ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=ag1 x
 check "agy agent and conversation id" "agy ag1" "$(last '"\(.agent) \(.session_id)"')"
 reset; pc CODEX_THREAD_ID=th1 ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=ag1 x
 check "codex wins over inherited agy" "codex th1" "$(last '"\(.agent) \(.session_id)"')"
+reset; pc CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=cc1 ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=ag1 x
+check "claude wins over inherited agy" "claude cc1" "$(last '"\(.agent) \(.session_id)"')"
 reset; pc PAPERCUT_AGENT=bot ANTIGRAVITY_CONVERSATION_ID=ag1 x
 check "PAPERCUT_AGENT overrides agy agent only" "bot ag1" "$(last '"\(.agent) \(.session_id)"')"
 reset; pc x
