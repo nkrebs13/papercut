@@ -26,6 +26,7 @@ pc() {
   local vars=()
   while [[ $# -gt 0 && "$1" == *=* && "$1" != -* ]]; do vars+=("$1"); shift; done
   env -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
+      -u ANTIGRAVITY_AGENT -u ANTIGRAVITY_CONVERSATION_ID \
       -u PAPERCUT_AGENT ${vars[@]+"${vars[@]}"} "$PC" "$@"
 }
 e() { # ts tool text fixable [session_id]
@@ -113,6 +114,16 @@ reset; pc CLAUDECODE=1 x
 check "claude without session id" "claude unknown" "$(last '"\(.agent) \(.session_id)"')"
 reset; pc CLAUDE_CODE_SESSION_ID=cc1 x
 check "claude session id" "claude cc1" "$(last '"\(.agent) \(.session_id)"')"
+reset; pc ANTIGRAVITY_AGENT=1 x
+check "agy without conversation id" "agy unknown" "$(last '"\(.agent) \(.session_id)"')"
+reset; pc ANTIGRAVITY_CONVERSATION_ID=ag1 x
+check "agy via conversation id" "agy ag1" "$(last '"\(.agent) \(.session_id)"')"
+reset; pc ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=ag1 x
+check "agy agent and conversation id" "agy ag1" "$(last '"\(.agent) \(.session_id)"')"
+reset; pc CODEX_THREAD_ID=th1 ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID=ag1 x
+check "codex wins over inherited agy" "codex th1" "$(last '"\(.agent) \(.session_id)"')"
+reset; pc PAPERCUT_AGENT=bot ANTIGRAVITY_CONVERSATION_ID=ag1 x
+check "PAPERCUT_AGENT overrides agy agent only" "bot ag1" "$(last '"\(.agent) \(.session_id)"')"
 reset; pc x
 check "no markers" "unknown unknown" "$(last '"\(.agent) \(.session_id)"')"
 reset; pc PAPERCUT_AGENT=bot CLAUDE_CODE_SESSION_ID=cc1 x
@@ -139,6 +150,7 @@ e 2026-01-01T00:00:00-07:00 a x no s1
 e 2026-01-01T00:00:01-07:00 a y no s1
 e 2026-01-01T00:00:02-07:00 a z no s2
 check "--count by session" $'total: 3\nthis session: 2' "$(pc CLAUDE_CODE_SESSION_ID=s1 --count)"
+check "--count by agy session" $'total: 3\nthis session: 2' "$(pc ANTIGRAVITY_CONVERSATION_ID=s1 --count)"
 check "--count unknown session" $'total: 3\nthis session: 0' "$(pc --count)"
 
 echo '# --tail'
@@ -311,16 +323,18 @@ echo '# damaged lines'
 reset
 e 2026-01-01T00:00:00-07:00 rg 'first' no
 printf '{"ts":"2026-01-01T00:00:01-07:00","tool":"rg","te\n' >> "$LOG"
+printf '123\n["not","an","object"]\n"str"\n' >> "$LOG"
 e 2026-01-01T00:00:02-07:00 rg 'after the damage' no
 d '{"ts":"2026-02-01T00:00:00-07:00","tool":"rg","match":null,"status":"fixed","reason":"r","ref":null}'
-printf 'not json\n' >> "$LEDGER"
-check "--annotate skips the bad line, keeps the rest" 2 "$(pc --annotate | grep -c .)"
-check "--tail skips it too" 1 "$(pc --tail | grep -c 'after the damage')"
-check "--count reports it" "total: 2
+printf 'not json\n42\n' >> "$LEDGER"
+check "--annotate skips bad and non-object lines, keeps the rest" 2 "$(pc --annotate | grep -c .)"
+check "--tail skips them too" 1 "$(pc --tail | grep -c 'after the damage')"
+check "--group skips them too" 2 "$(pc --group | jq .entries)"
+check "--count reports them" "total: 2
 this session: 0
-skipped: 1 lines that aren't valid JSON" "$(pc --count)"
+skipped: 4 lines that aren't valid JSON" "$(pc --count)"
 check "--resolve still counts the good entries" 2 "$(cnt --tool rg)"
-check "--triage skips the bad ledger line" 1 "$(pc --triage 2>&1 | grep -c 'matches: 2')"
+check "--triage skips bad and non-object ledger lines" 1 "$(pc --triage 2>&1 | grep -c 'matches: 2')"
 
 echo '# write failures'
 reset
@@ -451,21 +465,30 @@ check "no session files: n/a, not a rate" 1 "$(pc --stats | grep -c 'claude   1 
 
 echo '# --stats'
 reset
-mkdir -p "$HOME/.claude/projects/p" "$HOME/.codex/sessions/2026/10" "$HOME/.grok/sessions/c/s1"
-: > "$HOME/.claude/projects/p/a.jsonl"; : > "$HOME/.claude/projects/p/b.jsonl"
+mkdir -p "$T/real-claude-projects/p" "$HOME/.claude" "$HOME/.codex/sessions/2026/10" "$HOME/.grok/sessions/c/s1" \
+         "$HOME/.gemini/antigravity-cli/conversations" "$HOME/.gemini/antigravity/conversations"
+# Symlink ~/.claude/projects to verify find -H follows top-level symlinks.
+ln -s "$T/real-claude-projects" "$HOME/.claude/projects"
+: > "$T/real-claude-projects/p/a.jsonl"; : > "$T/real-claude-projects/p/b.jsonl"
 : > "$HOME/.codex/sessions/2026/10/rollout-1.jsonl"
+: > "$HOME/.gemini/antigravity-cli/conversations/s1.db"
+: > "$HOME/.gemini/antigravity-cli/conversations/s1.db-wal"
+: > "$HOME/.gemini/antigravity-cli/conversations/s1.db-shm"
+: > "$HOME/.gemini/antigravity/conversations/s2.pb"
 r "$nowts" claude shell rg no -Users-a-web 'c1'
 r "$nowts" claude docs gh no -Users-a-web 'c2'
 r "$nowts" claude docs gh no -Users-a-api 'c3'
 r "$nowts" codex docs gh no -Users-a-api 'x1'
+r "$nowts" agy docs gh no -Users-a-api 'a1'
 r "$nowts" unknown docs gh no -Users-a-api 'u1'
 r 2000-01-01T00:00:00Z claude docs gh no -Users-a-old 'too old for the rate'
 st=$(pc --stats)
-check "--stats total" 1 "$(grep -c '^entries: 6$' <<<"$st")"
-check "--stats by category, biggest first" "docs 5|shell 1" "$(sed -n '/^by category:/,/^by agent:/p' <<<"$st" | sed -n 's/^  \([a-z]*\) *\([0-9]*\)$/\1 \2/p' | tr '\n' '|' | sed 's/|$//')"
-check "--stats rate for claude: 3 / 2 sessions" 1 "$(grep -cE '^  claude +3 / 2 sessions = 1\.50$' <<<"$st")"
+check "--stats total" 1 "$(grep -c '^entries: 7$' <<<"$st")"
+check "--stats by category, biggest first" "docs 6|shell 1" "$(sed -n '/^by category:/,/^by agent:/p' <<<"$st" | sed -n 's/^  \([a-z]*\) *\([0-9]*\)$/\1 \2/p' | tr '\n' '|' | sed 's/|$//')"
+check "--stats rate for claude (via symlinked projects): 3 / 2 sessions" 1 "$(grep -cE '^  claude +3 / 2 sessions = 1\.50$' <<<"$st")"
 check "--stats rate for codex: 1 / 1" 1 "$(grep -cE '^  codex +1 / 1 sessions = 1\.00$' <<<"$st")"
 check "--stats rate for grok: 0 / 1" 1 "$(grep -cE '^  grok +0 / 1 sessions = 0\.00$' <<<"$st")"
+check "--stats rate for agy: 1 / 2" 1 "$(grep -cE '^  agy +1 / 2 sessions = 0\.50$' <<<"$st")"
 check "--stats counts entries with no agent" 1 "$(grep -c '(1 more with no agent)' <<<"$st")"
 check "--stats has 14 days of trend" 14 "$(sed -n '/^last 14 days:/,/^papercuts per session/p' <<<"$st" | grep -cE '^  [0-9]{4}-[0-9]{2}-[0-9]{2}  [0-9]+$')"
 check "--stats --since sets the rate window" 1 "$(pc --stats --since 3d | grep -c 'last 3 days')"

@@ -65,6 +65,13 @@ PAPERCUT_TARBALL="$T/notpc.tar.gz" bash "$HERE/get.sh" >/dev/null 2>&1; check "a
 "$DEST/install.sh" --uninstall >/dev/null && command rm -rf "$DEST"
 check "uninstall + rm leaves no links" 0 "$(find "$HOME" -type l | wc -l | tr -d ' ')"
 
+mkdir -p "$HOME/.gemini/antigravity-cli"
+bash "$HERE/get.sh" --agents agy >/dev/null 2>&1; check "get.sh --agents agy exits 0" 0 "$?"
+check "...installs agy rule, skill, and settings" "yes yes yes" \
+  "$([[ -f "$HOME/.gemini/config/rules/papercuts.md" ]] && echo yes || echo no) $([[ -L "$HOME/.gemini/config/skills/papercuts" ]] && echo yes || echo no) $([[ -f "$HOME/.gemini/antigravity-cli/settings.json" ]] && echo yes || echo no)"
+"$DEST/install.sh" --uninstall >/dev/null && command rm -rf "$DEST"
+check "agy uninstall + rm leaves no links" 0 "$(find "$HOME" -type l | wc -l | tr -d ' ')"
+
 mkdir -p "$DEST"; echo mine > "$DEST/file"
 out=$(bash "$HERE/get.sh" 2>&1); check "a folder it didn't create is refused" 1 "$?"
 check "...untouched" mine "$(cat "$DEST/file")"

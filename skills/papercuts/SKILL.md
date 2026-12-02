@@ -5,7 +5,8 @@ description: >-
   with a concrete fix for each. Use when the user asks what friction agents hit,
   what has been annoying or getting in the way, what tooling should be fixed,
   what papercuts have piled up, or asks to review, triage or prune the
-  papercuts log.
+  papercuts log. Don't use just to log a single new papercut while working
+  (run the papercut CLI directly instead).
 argument-hint: "[stats] [--since 7d] [--project X] [--agent A] [--category C] [--tool T] [--fixable yes]"
 allowed-tools: [Bash, Read, Edit, Write]
 ---
@@ -91,11 +92,12 @@ Where fixes usually go:
 
 | Friction | Fix lands in |
 |---|---|
-| The papercut CLI, this skill or its doctrine | The papercut repo (where this skill is installed from); then re-run its `install.sh` so the copies in `~/.codex/AGENTS.md` and `~/.grok/AGENTS.md` refresh. |
+| The papercut CLI, this skill or its doctrine | The papercut repo (where this skill is installed from); then re-run its `install.sh` so the copies in `~/.codex/AGENTS.md`, `~/.gemini/config/rules/papercuts.md` and `~/.grok/AGENTS.md` refresh. |
+| Antigravity (`agy`) | `~/.gemini/config/GEMINI.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/rules/*.md`, `~/.gemini/antigravity-cli/settings.json` |
 | Claude Code doctrine | `~/.claude/CLAUDE.md` or `~/.claude/rules/*.md` |
 | Codex | `~/.codex/AGENTS.md`, `~/.codex/config.toml` |
 | Grok | Reads `~/.claude/rules` unless `[compat.claude]` turns that off; Grok-only rules go in `~/.grok/AGENTS.md` |
-| Project context | That repo's `AGENTS.md` / `CLAUDE.md` |
+| Project context | That repo's `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` or `.agents/rules/*.md` |
 | Hooks | That agent's hooks config |
 | A skill gap | That skill's `SKILL.md` |
 | A repeated manual sequence | A new script or skill |
@@ -209,8 +211,10 @@ Reading the per-session rate:
 
 - A rate near zero for one agent means its instructions aren't reaching it or aren't firing.
   Check its global instructions: `~/.claude/rules/papercuts.md` for Claude Code (and Grok,
-  unless Grok has its own copy in `~/.grok/AGENTS.md`), `~/.codex/AGENTS.md` for Codex. Run
-  `install.sh --check` in the papercut repo, and check the Codex sandbox's writable roots.
+  unless Grok has its own copy in `~/.grok/AGENTS.md`), `~/.codex/AGENTS.md` for Codex, and
+  `~/.gemini/config/rules/papercuts.md` for Antigravity (`agy`). Run `install.sh --check` in
+  the papercut repo, and check the Codex sandbox's writable roots and Antigravity's
+  `~/.gemini/antigravity-cli/settings.json` permissions.
 - `n/a (no session files found)` means the rate couldn't be measured on this machine, not
   that it is zero.
 - Many entries with no agent usually means Grok logged without `--agent grok`.

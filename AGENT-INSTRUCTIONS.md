@@ -1,7 +1,7 @@
 # Papercuts: log the friction you hit
 
-Applies to every agent on this machine: Claude Code, Codex, and Grok. They all
-write to one shared log.
+Applies to every agent on this machine: Antigravity (`agy`), Claude Code, Codex,
+and Grok. They all write to one shared log.
 
 ## The rule
 
@@ -15,7 +15,8 @@ papercut --tool <what-caused-it> 'what I was doing -> what broke -> what would h
   expands `$name`, so the logged text gets corrupted (or a command runs). If the text
   itself contains a `'`, pass it on stdin with a quoted heredoc instead:
   `papercut --tool rg - <<'EOF'` … `EOF`.
-- **Grok must add `--agent grok`.** Codex and Claude Code are detected automatically.
+- **Grok must add `--agent grok`.** Antigravity (`agy`), Claude Code, and Codex
+  are detected automatically.
 - If `papercut` is not on PATH, use the full path: `~/.local/bin/papercut`.
 - It prints nothing on success. Don't narrate it, don't ask permission, don't stop
   the task. Log it and carry on.
@@ -41,8 +42,8 @@ Pick the matching `--category` (default is `tooling`).
 - **env**: auth, a token, or config was somewhere other than documented; a build
   needed a gitignored local file nobody mentioned; a daemon or service had to be
   in an unmentioned state.
-- **docs**: an AGENTS.md, CLAUDE.md, rule file, or README was stale or wrong; two
-  docs disagreed; something you needed existed nowhere.
+- **docs**: an AGENTS.md, CLAUDE.md, GEMINI.md, rule file, or README was stale
+  or wrong; two docs disagreed; something you needed existed nowhere.
 - **shell**: quoting, globbing, or expansion bit you (zsh `nomatch` on an
   unquoted glob, a word starting with `=`, missing word-splitting); a command
   needed a non-obvious cwd.
@@ -87,8 +88,9 @@ upstream CLIs, another repo, a decision that's your user's to make.
 ## Reading them back
 
 - `papercut --tail 10`: recent entries. `papercut --count`: totals.
-- The `papercuts` skill (`/papercuts` in Claude Code or Grok, `$papercuts` in
-  Codex) groups, dedupes, and ranks the log, then recommends concrete fixes.
+- The `papercuts` skill (`/papercuts` in Antigravity, Claude Code, or Grok;
+  `$papercuts` in Codex) groups, dedupes, and ranks the log, then recommends
+  concrete fixes.
 - When a cluster is dealt with, record a decision instead of editing the log:
   `papercut --resolve --status fixed --tool <tool> --match '<regex>' --reason '<what changed>'`.
   Dry-run first with `--dry-run`. Never edit `papercuts.jsonl` in place; other

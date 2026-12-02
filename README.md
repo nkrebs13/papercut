@@ -1,6 +1,6 @@
 # papercut
 
-Coding agents (Claude Code, Codex, Grok) log friction they hit, e.g. a missing flag or a stale doc, with one command and keep working. The `/papercuts` skill groups the log by root cause and ranks fixes.
+Coding agents (Antigravity, Claude Code, Codex, Grok) log friction they hit, e.g. a missing flag or a stale doc, with one command and keep working. The `/papercuts` skill groups the log by root cause and ranks fixes.
 
 An agent's log entry:
 
@@ -14,22 +14,22 @@ bash, curl, tar, [jq](https://jqlang.org), python3. The Codex `config.toml` edit
 
 ## Install
 
-Every agent with a home directory (`~/.claude`, `~/.codex`, `~/.grok`). With none of them present, pass `--agents`.
+Every detected agent (`~/.claude`, `~/.codex`, `~/.grok`, `~/.gemini/config` or `~/.gemini/antigravity*`). With none of them present, pass `--agents`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash
 ```
 
-Claude Code only:
+Antigravity (`agy`) only:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash -s -- --agents claude
+curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash -s -- --agents agy
 ```
 
-Claude Code and Codex:
+Claude Code, Codex, and Antigravity:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash -s -- --agents claude,codex
+curl -fsSL https://raw.githubusercontent.com/nkrebs13/papercut/main/get.sh | bash -s -- --agents claude,codex,agy
 ```
 
 Re-run the same command to update. Edited files are backed up to `<file>.bak-papercut-<time>`.
@@ -44,7 +44,7 @@ Uninstall keeps the log and the backups.
 
 ## Usage
 
-Agents log on their own. To review the log, run the skill in Claude Code or Grok (`$papercuts` in Codex):
+Agents log on their own. To review the log, run the skill in Antigravity, Claude Code, or Grok (`$papercuts` in Codex):
 
 ```
 /papercuts                # ranked friction, grouped by root cause
@@ -63,7 +63,7 @@ The log is `~/.local/state/papercut/papercuts.jsonl`, shared by all agents. `PAP
 git clone https://github.com/nkrebs13/papercut.git && cd papercut && ./install.sh
 ```
 
-The installed symlinks point into the clone, so keep it in place. After `git pull`, re-run `./install.sh` to refresh the copy in Codex's `AGENTS.md` (and Grok's, if Grok has one).
+The installed symlinks point into the clone, so keep it in place. After `git pull`, re-run `./install.sh` to refresh the copies in Codex's `AGENTS.md`, Antigravity's `~/.gemini/config/rules/papercuts.md`, and Grok's `AGENTS.md` (if Grok has one).
 
 ```bash
 shellcheck bin/papercut install.sh get.sh tests/*.sh
