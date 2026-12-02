@@ -106,7 +106,7 @@
 # DEPENDENCIES
 #   bash 3.2+ and jq; git is optional (records the branch). macOS and Linux.
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 MAX_TEXT=2000
 
 set -u

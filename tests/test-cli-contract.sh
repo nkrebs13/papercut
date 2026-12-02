@@ -176,7 +176,7 @@ out=$(pc --help); rc=$?
 check "--help exits 0" 0 "$rc"
 check "--help documents --resolve" 1 "$([[ "$out" == *--resolve* ]] && echo 1 || echo 0)"
 check "-h same as --help" "$out" "$(pc -h)"
-check "--version" 'papercut 0.2.0' "$(pc --version)"
+check "--version" 'papercut 0.3.0' "$(pc --version)"
 
 echo '# --resolve validation (exit 2, ledger untouched)'
 reset
