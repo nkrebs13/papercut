@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `--group`, `--tool` filters and `--resolve --tool` now compare tools by a key
+  (trimmed, lowercased, basename for path-like tools), so `scripts/device-lease.py`
+  and `device-lease.py` are one group and one selector. A group shows its most
+  common spelling; the log and ledger keep the tool as written.
+
 ## 0.3.0 - 2026-12-02
 
 - Antigravity (`agy`) support:

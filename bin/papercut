@@ -64,7 +64,8 @@
 #
 # FILTERS (for --tail, --group, --stats and --annotate)
 #   --since T        newer than Nd or Nh ago, or a YYYY-MM-DD date (UTC)
-#   --agent A, --category C, --tool T, --fixable V    exact matches
+#   --agent A, --category C, --fixable V    exact matches
+#   --tool T         matches by tool key (see TOOL MATCHING)
 #   --project S      project or cwd contains S
 #   --top N          --group: only the N biggest groups (default 0 = all)
 #   --limit N        --group: texts shown per group (default 30)
@@ -72,7 +73,7 @@
 #
 # RESOLVE MODE (record a decision about a cluster of papercuts)
 #   --status S       fixed, wontfix or ticketed (required)
-#   --tool NAME      select entries whose tool is exactly NAME
+#   --tool NAME      select entries whose tool is NAME (see TOOL MATCHING)
 #   --match RE       select entries whose text matches RE (case-insensitive,
 #                    jq regex)
 #   --fixable V      select entries by their fixable value
@@ -85,6 +86,13 @@
 # after "fixed" it's a regression; after "wontfix", --triage flags 5 or more.
 # A decision selected by --fixable alone (no --tool, no --match) is a point in
 # time: it never flags later entries, so re-run it to cover new ones.
+#
+# TOOL MATCHING
+# --group, --tool and --resolve compare tools by a key: trimmed, lowercased,
+# and for a path-like tool (has a "/", no spaces) just the basename. So
+# scripts/device-lease.py, ~/x/Device-Lease.py and device-lease.py are one tool.
+# A group shows its most common spelling. Other differences ("pnpm test:db" vs
+# "pnpm test") stay separate. The log and ledger keep the tool as written.
 #
 # FILES AND ENVIRONMENT
 #   PAPERCUT_LOG     the log (default: papercuts.jsonl in the state dir)
@@ -165,11 +173,21 @@ def epoch:
                    * (if $z[0:1] == "-" then -1 else 1 end)
               end)
     end;
+# tkey: the key tools are compared and grouped by. Trim, lowercase, and for a
+# path-like tool (a "/" and no whitespace) keep only the basename, so
+# "scripts/device-lease.py" and "device-lease.py" are one culprit. Nothing else
+# is merged: "pnpm test:db" and "pnpm test" stay apart. The stored tool is never
+# changed.
+def tkey:
+  (. // "" | tostring | gsub("^\\s+|\\s+$"; "")) as $t
+  | (if ($t | test("\\s")) or ($t | contains("/") | not) then $t
+     else ($t | sub("/+$"; "") | split("/") | last // "") as $b | if $b == "" then $t else $b end end)
+  | ascii_downcase;
 def safe: if type == "string" then gsub("[[:cntrl:]]"; "") else . end;
 def hit($d):
   ($d.tool // "") as $t | ($d.match // "") as $m | ($d.fixable // "") as $f
   | ($t != "" or $m != "" or $f != "")
-    and ($t == "" or (.tool // "") == $t)
+    and ($t == "" or (.tool | tkey) == ($t | tkey))
     and ($f == "" or (.fixable // "") == $f)
     and ($m == "" or (try ((.text // "") | test($m; "i")) catch false));
 # keep($f): does the entry pass the read filters in $f (see parse_filters)?
@@ -177,7 +195,7 @@ def keep($f):
   ($f.since == null or (.ts | epoch) >= $f.since)
   and ($f.agent == null or .agent == $f.agent)
   and ($f.category == null or .category == $f.category)
-  and ($f.tool == null or (.tool // "") == $f.tool)
+  and ($f.tool == null or (.tool | tkey) == ($f.tool | tkey))
   and ($f.fixable == null or .fixable == $f.fixable)
   and ($f.project == null or (((.project // "") + "\n" + (.cwd // "")) | contains($f.project)));
 '
@@ -391,7 +409,7 @@ do_resolve() {
     echo "papercut: selector matches nothing — refusing to record a dead decision." >&2
     if [ -n "$tool" ]; then
       local k near
-      k=$(valid "$LOG" | jq -s --arg t "$tool" '[.[] | select((.tool // "") == $t)] | length')
+      k=$(valid "$LOG" | jq -s --arg t "$tool" "$JQ_LIB"'[.[] | select((.tool | tkey) == ($t | tkey))] | length')
       if [ "${k:-0}" -gt 0 ]; then
         echo "  tool '$tool' has $k entries, but the other selectors exclude all of them." >&2
       else
@@ -455,10 +473,10 @@ do_triage() {
     # Entries are prepared once and indexed by tool; a decision naming a tool
     # only looks at that tool'"'"'s entries.
     [$log[] | . + {_et: (.ts | epoch)}] as $L
-    | ($L | group_by(.tool // "" | tostring) | map({key: (.[0].tool // "" | tostring), value: .}) | from_entries) as $by_tool
+    | ($L | group_by(.tool | tkey) | map({key: (.[0].tool | tkey), value: .}) | from_entries) as $by_tool
     | inputs
     | . as $d
-    | [(if ($d.tool // "") != "" then ($by_tool[$d.tool | tostring] // []) else $L end)[] | select(hit($d))] as $h
+    | [(if ($d.tool // "") != "" then ($by_tool[$d.tool | tkey] // []) else $L end)[] | select(hit($d))] as $h
     | ($d.ts | epoch) as $dt
     | ($h | length) as $n
     | ([$h[] | select(._et > $dt)] | length) as $m
@@ -489,14 +507,14 @@ do_annotate() {
     # Decisions are prepared once and indexed by tool, so each entry is only
     # checked against its own tool'"'"'s decisions plus the few without a tool.
     [$dec | to_entries[] | .value + {_dt: (.value.ts | epoch), _i: .key}] as $D
-    | ($D | map(select((.tool // "") != "")) | group_by(.tool | tostring)
-       | map({key: (.[0].tool | tostring), value: .}) | from_entries) as $by_tool
+    | ($D | map(select((.tool // "") != "")) | group_by(.tool | tkey)
+       | map({key: (.[0].tool | tkey), value: .}) | from_entries) as $by_tool
     | [$D[] | select((.tool // "") == "")] as $no_tool
     | inputs
     | select(keep($f))
     | . as $e
     | ($e.ts | epoch) as $et
-    | [(($by_tool[$e.tool // "" | tostring] // []) + $no_tool)[] | select(. as $d | $e | hit($d))] as $cov
+    | [(($by_tool[$e.tool | tkey] // []) + $no_tool)[] | select(. as $d | $e | hit($d))] as $cov
     | latest([$cov[] | select(._dt >= $et)]) as $after
     # A decision with no tool and no match names no root cause, so it covers
     # only what was logged before it and never flags later entries.
@@ -517,17 +535,20 @@ do_group() {
     def show: newest_first | .[:$limit]
       | map({ts, agent, category, fixable, project, text}
             + (if .triage.state == "after_ticketed" then {ticket: (.triage.ref // "-")} else {} end));
+    # The group name: its most common spelling, the newest on a tie.
+    def shown_tool: group_by(.tool // "") | map({t: (.[0].tool // ""), n: length, l: (map(.ts | epoch) | max)})
+      | sort_by([-.n, -.l]) | .[0].t;
     def omitted: if length > $limit then length - $limit else 0 end;
     def by_decision: group_by([.triage.decision_ts, .triage.tool, .triage.match, .triage.fixable]);
     map(map_values(safe) | .triage |= (if . then map_values(safe) else . end)) as $all
     | [$all[] | select(.triage == null or .triage.state == "after_ticketed")] as $active
-    | ($active | group_by(.tool // "") | length) as $group_count
+    | ($active | group_by(.tool | tkey) | length) as $group_count
     | {
         entries: ($all | length),
         group_count: $group_count,
         states: ($all | counts(.triage.state // "untriaged")),
-        groups: ($active | group_by(.tool // "") | map({
-            tool: (.[0].tool // ""),
+        groups: ($active | group_by(.tool | tkey) | map({
+            tool: shown_tool,
             count: length,
             first: (newest_first | last | .ts),
             last: (newest_first | first | .ts),
@@ -549,7 +570,7 @@ do_group() {
             reason: .[0].triage.reason, count: length, entries: show, omitted: omitted
           }) | sort_by(-.count)),
         already_fixed: ([$active[] | select(.triage == null and .fixable == "fixed")]
-          | {count: length, tools: counts(.tool // "")}),
+          | {count: length, tools: counts(.tool | tkey)}),
         resolved: ([$all[] | select(.triage.state == "resolved")]
           | {entries: length, decisions: (by_decision | length)})
       }'
