@@ -505,6 +505,44 @@ check "every line is valid JSON" 60 "$(jq -c -R 'fromjson? // empty' "$LOG" | gr
 reset; pc "$(printf 'y%.0s' $(seq 1 2500))"
 check "text is capped at 2000 characters" 2000 "$(last '.text | length')"
 
+echo '# tool normalization'
+reset
+e 2026-01-01T00:00:00-07:00 scripts/device-lease.py 'dl a' no
+e 2026-01-02T00:00:00-07:00 scripts/device-lease.py 'dl b' no
+e 2026-01-03T00:00:00-07:00 device-lease.py 'dl c' no
+e 2026-01-04T00:00:00-07:00 '/h/.claude/scripts/Device-Lease.py' 'dl d' no
+e 2026-01-05T00:00:00-07:00 '  device-lease.py ' 'dl e' no
+e 2026-01-01T00:00:00-07:00 'pnpm test' 'p a' no
+e 2026-01-02T00:00:00-07:00 'pnpm test:db' 'p b' no
+e 2026-01-03T00:00:00-07:00 'make schema-snapshot' 's a' no
+e 2026-01-03T00:00:00-07:00 'schema-snapshot' 's b' no
+e 2026-01-04T00:00:00-07:00 'a b/c' 'sp a' no
+e 2026-01-04T00:00:00-07:00 'c' 'sp b' no
+e 2026-01-04T00:00:00-07:00 '' 'no tool' no
+g=$(pc --group)
+check "path variants group as one" "scripts/device-lease.py:5" \
+  "$(jq -r '.groups[0] | "\(.tool):\(.count)"' <<<"$g")"
+check "group shows the most common spelling" "scripts/device-lease.py" "$(jq -r '.groups[0].tool' <<<"$g")"
+check "pnpm test and pnpm test:db stay apart; so do make/bare commands" 8 "$(jq .group_count <<<"$g")"
+check "a spaced tool is not reduced to a basename" 1 "$(jq '[.groups[] | select(.tool == "a b/c")] | length' <<<"$g")"
+check "a slash-only tool does not select untooled entries" 0 "$(pc --annotate --tool / | grep -c .)"
+out=$(pc --resolve --dry-run --status fixed --reason r --tool PNPM\ test --match zzz 2>&1)
+check "zero-match hint with an existing tool has no jq error" 0 "$(grep -c 'jq: error' <<<"$out")"
+check "zero-match hint names the existing tool" 1 "$(grep -c "tool .PNPM test. has 1 entries" <<<"$out")"
+check "--tool filter matches across variants" 5 "$(pc --annotate --tool scripts/device-lease.py | grep -c .)"
+check "--tool filter is case/space/path-insensitive" 5 "$(pc --annotate --tool ' /x/DEVICE-lease.py' | grep -c .)"
+check "--tool filter does not over-merge" 1 "$(pc --annotate --tool 'pnpm test' | grep -c .)"
+check "the stored tool is untouched" "scripts/device-lease.py" "$(head -n 1 "$LOG" | jq -r .tool)"
+pc --resolve --status fixed --tool scripts/device-lease.py --reason 'fixed' >/dev/null 2>&1
+check "resolve by a variant covers every spelling" "5 0" \
+  "$(pc --annotate | jq -sr '[map(select(.tool | test("(?i)device-lease")) | select(.triage.state == "resolved")) | length, (map(select(.tool | test("(?i)device-lease")) | select(.triage == null)) | length)] | map(tostring) | join(" ")')"
+check "the ledger keeps the selector as typed" "scripts/device-lease.py" "$(tail -n 1 "$LEDGER" | jq -r .tool)"
+e 2099-01-01T00:00:00-07:00 device-lease.py "dl regress" no
+check "a later entry under another spelling is a regression" regressed \
+  "$(pc --annotate | jq -r 'select(.text == "dl regress") | .triage.state')"
+check "--triage counts all variants" "matches: 6  (after decision: 1)  <-- FIXED BUT STILL BITING" \
+  "$(pc --triage | grep -m1 'matches:' | sed 's/^ *//')"
+
 echo '# missing jq'
 nojq="$T/nojq"; mkdir -p "$nojq"
 for b in bash env mkdir dirname date sed git cat tr awk grep tail head; do
